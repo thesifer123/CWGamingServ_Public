@@ -429,7 +429,12 @@ public sealed class TelnetClient : IBbsConnection
             var status = TryParseProxyProtocolHeader(_readBuf.AsSpan(0, _readLen), out int consumedLength, out string forwardedAddress);
             if (status == ProxyHeaderParseStatus.Valid)
             {
-                _forwardedRemoteAddress = forwardedAddress;
+                // Only a proxy on this machine may vouch for the client's address. Any internet client can
+                // send a PROXY line, and believing it would let them put someone else's IP on their account
+                // (LastIpAddress, ;who, logs) — and get that innocent IP banned. An untrusted header is
+                // still consumed so it never reaches the login prompt as a name.
+                if (IsTrustedProxyPeer((_tcpClient.Client.RemoteEndPoint as IPEndPoint)?.Address))
+                    _forwardedRemoteAddress = forwardedAddress;
                 _readPos = consumedLength;
                 return;
             }
@@ -1927,6 +1932,19 @@ public sealed class TelnetClient : IBbsConnection
         frame.Add(SE);
 
         return SendRawAsync(frame.ToArray());
+    }
+
+    /// <summary>True when <paramref name="peer"/> (the raw socket address) may supply a PROXY-protocol client
+    /// address: loopback only, i.e. a TLS/proxy shim running on this host.</summary>
+    public static bool IsTrustedProxyPeer(IPAddress? peer)
+    {
+        if (peer == null)
+            return false;
+
+        if (peer.IsIPv4MappedToIPv6)
+            peer = peer.MapToIPv4();
+
+        return IPAddress.IsLoopback(peer);
     }
 
     private static ProxyHeaderParseStatus TryParseProxyProtocolHeader(ReadOnlySpan<byte> buffer, out int consumedLength, out string forwardedAddress)
