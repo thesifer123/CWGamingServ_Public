@@ -13,6 +13,8 @@ public sealed class BbsDoorSession
     private const string PreLoginMenuEnabledEnvironmentVariable = "MMUDREBORN_BBS_MENU_ENABLED";
     private static readonly TimeSpan LoginPromptDelay = TimeSpan.FromMilliseconds(500);
     private static readonly TimeSpan LoginRetryDelay = TimeSpan.FromMilliseconds(325);
+    // Failed logins (unknown account, blank or wrong password) allowed on one connection before it is closed.
+    private const int MaxFailedLoginAttempts = 3;
     private static readonly TimeSpan BbsMenuAutoAdvanceDelay = TimeSpan.FromSeconds(10);
 
     private readonly IBbsConnection _client;
@@ -380,6 +382,16 @@ public sealed class BbsDoorSession
         _client.Disconnect();
     }
 
+    private async Task DisconnectAfterTooManyFailedLoginsAsync()
+    {
+        await _client.SendLineAsync(Ansi.Error("Too many failed login attempts. Goodbye."));
+        // Record the cause so the host's disconnect log line shows it next to the IP.
+        if (_client is TelnetClient telnetClient)
+            telnetClient.DisconnectByHost("too many failed login attempts");
+        else
+            _client.Disconnect();
+    }
+
     private static string NormalizeMenuChoice(string? choice)
     {
         return (choice ?? string.Empty).Trim().ToUpperInvariant();
@@ -521,6 +533,7 @@ public sealed class BbsDoorSession
         // stray CR/LF that the connect-time drain in TelnetClient might have missed (e.g. a byte
         // that arrives between the drain and the first ReadLine).
         bool suppressNextNamePromptRedisplay = false;
+        int failedLoginAttempts = 0;
 
         while (!ct.IsCancellationRequested)
         {
@@ -557,6 +570,7 @@ public sealed class BbsDoorSession
             {
                 ClearPresenceAccount();
                 await _client.SendLineAsync(Ansi.Error("BBS account not found. Type 'new' to create one."));
+                if (++failedLoginAttempts >= MaxFailedLoginAttempts) { await DisconnectAfterTooManyFailedLoginsAsync(); return null; }
                 if (!await DelayDuringLoginAsync(LoginRetryDelay, ct)) return null;
                 continue;
             }
@@ -571,6 +585,7 @@ public sealed class BbsDoorSession
             if (string.IsNullOrEmpty(pass?.Trim()))
             {
                 await _client.SendLineAsync(Ansi.Error("Invalid password."));
+                if (++failedLoginAttempts >= MaxFailedLoginAttempts) { await DisconnectAfterTooManyFailedLoginsAsync(); return null; }
                 if (!await DelayDuringLoginAsync(LoginRetryDelay, ct)) return null;
                 continue;
             }
@@ -579,6 +594,7 @@ public sealed class BbsDoorSession
             if (account == null)
             {
                 await _client.SendLineAsync(Ansi.Error("Invalid password."));
+                if (++failedLoginAttempts >= MaxFailedLoginAttempts) { await DisconnectAfterTooManyFailedLoginsAsync(); return null; }
                 if (!await DelayDuringLoginAsync(LoginRetryDelay, ct)) return null;
                 continue;
             }
