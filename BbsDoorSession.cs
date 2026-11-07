@@ -575,7 +575,10 @@ public sealed class BbsDoorSession
                 continue;
             }
 
-            SetPresenceAccount(account);
+            // Only the ;who listing may show the typed name until the password checks out. The identity
+            // (CurrentBbsUserName) is what ; commands at the name prompt authorise against, so setting it
+            // here let a wrong password for a sysop's name run sysop commands like ;access and ;password.
+            SetPendingLoginPresence(account);
 
             if (!await DelayDuringLoginAsync(LoginPromptDelay, ct)) return null;
             await _client.SendAsync(BbsAnsi.PasswordPrompt());
@@ -617,6 +620,10 @@ public sealed class BbsDoorSession
             if (!await DelayDuringLoginAsync(LoginPromptDelay, ct)) return null;
             await _client.SendAsync(BbsAnsi.NewAccountNamePrompt());
             var newName = await ReadLoginPromptLineAsync(true, null, ct);
+            // Null is the connection ending, not a blank answer: re-asking a dead connection looped forever
+            // (no socket I/O left to fail), so the session never ended and the host kept it.
+            if (newName == null)
+                return null;
             if (string.IsNullOrWhiteSpace(newName))
                 continue;
             if (newName == GameTransportConstants.ReadCommandHandledSentinel)
@@ -779,6 +786,18 @@ public sealed class BbsDoorSession
         // Identity (CurrentBbsUserName) stays the login name; the WHO-visible presence name is the public
         // display handle so other users never see a member's sign-in name.
         _client.CurrentBbsUserName = account.UserName;
+        telnetClient.BbsPresenceUserName = ResolveDisplayName(account);
+        telnetClient.BbsPresenceIsSysop = account.IsSysop;
+        telnetClient.BbsPresenceIpAddress = account.LastIpAddress.Trim();
+    }
+
+    // The ;who listing for a connection that has named an account but not yet proven its password. Sets no
+    // identity: CurrentBbsUserName stays empty until SetPresenceAccount runs after a successful login.
+    private void SetPendingLoginPresence(BbsUserAccount account)
+    {
+        if (_client is not TelnetClient telnetClient)
+            return;
+
         telnetClient.BbsPresenceUserName = ResolveDisplayName(account);
         telnetClient.BbsPresenceIsSysop = account.IsSysop;
         telnetClient.BbsPresenceIpAddress = account.LastIpAddress.Trim();

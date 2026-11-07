@@ -74,8 +74,12 @@ public sealed class TelnetClient : IBbsConnection
     public bool BbsPresenceIsSysop { get; set; }
     public string BbsPresenceLocation { get; set; } = "Logging In";
     public string BbsPresenceIpAddress { get; set; } = "";
+    // The socket peer's address, captured at accept. Reading it off the live socket instead threw once the
+    // connection was closed (a disposed TcpClient's Client is null), and the login ghost sweep reads it for
+    // connections that are already closed.
+    private readonly string _peerAddress;
     public string RemoteAddress => string.IsNullOrWhiteSpace(_forwardedRemoteAddress)
-        ? (_tcpClient.Client.RemoteEndPoint as IPEndPoint)?.Address.ToString() ?? string.Empty
+        ? _peerAddress
         : _forwardedRemoteAddress;
 
     private const byte IAC = 255;
@@ -101,6 +105,14 @@ public sealed class TelnetClient : IBbsConnection
     {
         _tcpClient = tcpClient;
         _tcpClient.NoDelay = true;
+        try
+        {
+            _peerAddress = (tcpClient.Client.RemoteEndPoint as IPEndPoint)?.Address.ToString() ?? string.Empty;
+        }
+        catch
+        {
+            _peerAddress = string.Empty;
+        }
         ConfigureKeepAlive();
         _stream = tcpClient.GetStream();
     }
