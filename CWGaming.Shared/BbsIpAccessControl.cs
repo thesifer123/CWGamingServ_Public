@@ -26,7 +26,11 @@ public sealed class BbsIpAccessControl
         Allowed,
         Banned,
         TooManyConnections,
+        CoolingOff,   // too many failed logins from this IP lately (FailedLoginCooloff)
     }
+
+    /// <summary>The per-IP failed-login cool-off, checked at accept time after the denylist.</summary>
+    public FailedLoginCooloff FailedLogins { get; init; } = new();
 
     private sealed record BanEntry(string Display, IPNetwork Network);
 
@@ -74,6 +78,9 @@ public sealed class BbsIpAccessControl
         {
             if (IsBannedLocked(address))
                 return ConnectionDecision.Banned;
+
+            if (FailedLogins.IsCoolingOff(key))
+                return ConnectionDecision.CoolingOff;
 
             int current = _activeByIp.GetValueOrDefault(key);
             if (_maxConnectionsPerIp > 0 && current >= _maxConnectionsPerIp)

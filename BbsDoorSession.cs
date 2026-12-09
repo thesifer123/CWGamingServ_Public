@@ -14,7 +14,8 @@ public sealed class BbsDoorSession
     private static readonly TimeSpan LoginPromptDelay = TimeSpan.FromMilliseconds(500);
     private static readonly TimeSpan LoginRetryDelay = TimeSpan.FromMilliseconds(325);
     // Failed logins (unknown account, blank or wrong password) allowed on one connection before it is closed.
-    private const int MaxFailedLoginAttempts = 3;
+    // CWGAMING_MAX_LOGIN_TRIES (default 3).
+    private static int MaxFailedLoginAttempts => LoginSettings.MaxLoginTries;
     private static readonly TimeSpan BbsMenuAutoAdvanceDelay = TimeSpan.FromSeconds(10);
 
     private readonly IBbsConnection _client;
@@ -24,13 +25,17 @@ public sealed class BbsDoorSession
     private readonly IRealmLauncher _realmLauncher;
     private readonly bool _markNewAccountsAsTestAccounts;
     private readonly Action<string, IBbsConnection>? _disconnectOtherConnectionsForAccount;
+    private readonly Action? _noteFailedLogin;   // feeds the per-IP failed-login cool-off (TelnetServerHost)
+    private volatile bool _loginPhaseOver;       // set once the login loop returns; the timeout then does nothing
     private static string? _cachedWelcomeArt;
 
     private sealed record BbsMenuResult(bool AutoAdvanceMudMenu);
     private sealed record LoginSession(BbsUserAccount Account);
 
-    public BbsDoorSession(IBbsConnection client, IBbsDoorContext door, IBbsCommandDispatcher commandDispatcher, IBbsUserRepository bbsUserRepository, IRealmLauncher realmLauncher, bool markNewAccountsAsTestAccounts = false, Action<string, IBbsConnection>? disconnectOtherConnectionsForAccount = null)
+    public BbsDoorSession(IBbsConnection client, IBbsDoorContext door, IBbsCommandDispatcher commandDispatcher, IBbsUserRepository bbsUserRepository, IRealmLauncher realmLauncher, bool markNewAccountsAsTestAccounts = false, Action<string, IBbsConnection>? disconnectOtherConnectionsForAccount = null,
+        Action? noteFailedLogin = null)
     {
+        _noteFailedLogin = noteFailedLogin;
         _client = client;
         _door = door;
         _commandDispatcher = commandDispatcher;
@@ -43,9 +48,30 @@ public sealed class BbsDoorSession
     public async Task RunAsync(CancellationToken ct)
     {
         SetHostedAppContext(HostedAppIds.Bbs, string.Empty);
+
+        // Pre-login timeout (CWGAMING_LOGIN_TIMEOUT, default 60 s): a connection that has not signed in (or finished
+        // creating an account) within the limit is told so and dropped, so idle sockets cannot hold slots.
+        using var loginTimeout = StartLoginTimeout();
         await ShowWelcome();
 
-        var login = await LoginLoop(ct);
+        LoginSession? login;
+        try
+        {
+            login = await LoginLoop(ct);
+        }
+        catch (Exception ex) when (ex is System.Data.Common.DbException or HttpRequestException or TimeoutException)
+        {
+            // Fail closed with a word to the player when the account store cannot be reached (the exception used to end
+            // the connection silently).
+            Console.WriteLine($"[login] account store unavailable: {ex.GetType().Name}: {ex.Message}");
+            await _client.SendLineAsync("The realm's login system is unavailable right now. Please try again later.");
+            DisconnectByHost("account store unavailable");
+            return;
+        }
+        finally
+        {
+            _loginPhaseOver = true;
+        }
         if (login == null)
             return;
 
@@ -476,7 +502,9 @@ public sealed class BbsDoorSession
         if (_cachedWelcomeArt != null)
             return _cachedWelcomeArt;
 
-        var path = ResolveWelcomeArtPath(WelcomeArtFileName);
+        // CWGAMING_WELCOME_ART names the login art file; the stock file is the fallback.
+        var configured = LoginSettings.WelcomeArtPath;
+        var path = configured != null && File.Exists(configured) ? configured : ResolveWelcomeArtPath(WelcomeArtFileName);
         if (string.IsNullOrWhiteSpace(path))
             return null;
 
@@ -558,6 +586,17 @@ public sealed class BbsDoorSession
 
             if (name.Equals("new", StringComparison.OrdinalIgnoreCase))
             {
+                // The registration switch (CWGAMING_REGISTRATION) and the accounts-per-IP limit (CWGAMING_MAX_ACCOUNTS_PER_IP).
+                if (!LoginSettings.RegistrationOpen)
+                {
+                    await _client.SendLineAsync(Ansi.Error("New registrations are closed on this realm."));
+                    continue;
+                }
+                if (AccountLimitReached(out int accountLimit))
+                {
+                    await _client.SendLineAsync(Ansi.Error($"This address has reached its account limit ({accountLimit}). Contact the sysop if you need another."));
+                    continue;
+                }
                 var created = await CreateBbsAccountAsync(ct);
                 if (created != null)
                     return new LoginSession(created);
@@ -570,6 +609,7 @@ public sealed class BbsDoorSession
             {
                 ClearPresenceAccount();
                 await _client.SendLineAsync(Ansi.Error("BBS account not found. Type 'new' to create one."));
+                _noteFailedLogin?.Invoke();
                 if (++failedLoginAttempts >= MaxFailedLoginAttempts) { await DisconnectAfterTooManyFailedLoginsAsync(); return null; }
                 if (!await DelayDuringLoginAsync(LoginRetryDelay, ct)) return null;
                 continue;
@@ -588,6 +628,7 @@ public sealed class BbsDoorSession
             if (string.IsNullOrEmpty(pass?.Trim()))
             {
                 await _client.SendLineAsync(Ansi.Error("Invalid password."));
+                _noteFailedLogin?.Invoke();
                 if (++failedLoginAttempts >= MaxFailedLoginAttempts) { await DisconnectAfterTooManyFailedLoginsAsync(); return null; }
                 if (!await DelayDuringLoginAsync(LoginRetryDelay, ct)) return null;
                 continue;
@@ -597,6 +638,7 @@ public sealed class BbsDoorSession
             if (account == null)
             {
                 await _client.SendLineAsync(Ansi.Error("Invalid password."));
+                _noteFailedLogin?.Invoke();
                 if (++failedLoginAttempts >= MaxFailedLoginAttempts) { await DisconnectAfterTooManyFailedLoginsAsync(); return null; }
                 if (!await DelayDuringLoginAsync(LoginRetryDelay, ct)) return null;
                 continue;
@@ -687,6 +729,44 @@ public sealed class BbsDoorSession
         }
 
         return null;
+    }
+
+    // The pre-login timeout. Null when off (0) or in fast test mode.
+    private Timer? StartLoginTimeout()
+    {
+        int seconds = LoginSettings.LoginTimeoutSeconds;
+        if (seconds <= 0 || RuntimeConfiguration.IsFastTestModeEnabled())
+            return null;
+        return new Timer(_ => _ = LoginTimedOutAsync(seconds), null, TimeSpan.FromSeconds(seconds), Timeout.InfiniteTimeSpan);
+    }
+
+    private async Task LoginTimedOutAsync(int seconds)
+    {
+        if (_loginPhaseOver || !_client.Connected)
+            return;
+        try { await _client.SendLineAsync("Login timed out. Goodbye."); }
+        catch { /* the peer may be gone; dropping it is what matters */ }
+        DisconnectByHost($"login timeout ({seconds}s)");
+    }
+
+    private void DisconnectByHost(string reason)
+    {
+        if (_client is TelnetClient telnetClient)
+            telnetClient.DisconnectByHost(reason);
+        else
+            _client.Disconnect();
+    }
+
+    // Accounts per IP. bbs.Users keeps no registration address, so this counts accounts whose last-known address is
+    // this one (set at creation and on each login). A RegisteredIp column would make it exact.
+    private bool AccountLimitReached(out int limit)
+    {
+        limit = LoginSettings.MaxAccountsPerIp;
+        string ip = ResolveRemoteAddress();
+        if (limit <= 0 || string.IsNullOrWhiteSpace(ip))
+            return false;
+        int count = _bbsUserRepository.GetUsers().Count(u => string.Equals(u.LastIpAddress, ip, StringComparison.OrdinalIgnoreCase));
+        return count >= limit;
     }
 
     private static async Task<bool> DelayDuringLoginAsync(TimeSpan delay, CancellationToken ct)
