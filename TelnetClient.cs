@@ -481,11 +481,18 @@ public sealed class TelnetClient : IBbsConnection
         if (!Connected)
             return Task.CompletedTask;
 
-        var bytes = Cp437.GetBytes(EnforceMaxLineLength(text, MaxTransmittedLineLength));
         lock (_writeLock)
         {
             try
             {
+                // Optional Worldgroup word wrap at column 79 (WordWrap, CWGAMING_WORD_WRAP=1), before the transport cap.
+                // Another path that ended a line (echo, EnsureNewLine) puts the wrapper back at column 0.
+                if (_wordWrap != null)
+                {
+                    if (_isAtLineStart) _wordWrap.AtLineStart();
+                    text = _wordWrap.Process(text);
+                }
+                var bytes = Cp437.GetBytes(EnforceMaxLineLength(text, MaxTransmittedLineLength));
                 if (_buffering)
                 {
                     _outputBuffer.Write(bytes, 0, bytes.Length);
@@ -503,6 +510,9 @@ public sealed class TelnetClient : IBbsConnection
 
         return Task.CompletedTask;
     }
+
+    // One word wrapper per connection (null unless CWGAMING_WORD_WRAP=1).
+    private readonly WordWrap? _wordWrap = WordWrap.Enabled ? new WordWrap() : null;
 
     // Pre-formatted full-screen ANSI art (login screen, WCCMAP maps) sent VERBATIM — identical to SendAsync
     // except it does NOT run EnforceMaxLineLength. Art lines are intentionally wide: a centered 80-column
