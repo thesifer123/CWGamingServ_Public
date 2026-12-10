@@ -128,18 +128,19 @@ public sealed class WordWrap
     private void Release(StringBuilder o)
     {
         int lim = _screen - 1;
+        string w = _word.ToString();
+        // The chat test sees this word (and the spaces before it) BEFORE the wrap decision: the marker " gossips: "
+        // ends in the space after the colon, and 'says "' in the quote that leads the first word. Testing after the
+        // decision wrapped a long gossip's first word onto a new line before the line counted as chat, and MegaMud's
+        // conversation window then logged "Name gossips:" with no text.
+        if (_sp > 0) NoteLine(new string(' ', Math.Min(_sp, 7)));
+        if (w.Length > 0) NoteLine(w);
         if (_chat != 1 && _wvis > 0 && _col > 0 && _col + _sp + _wvis > lim)
         {
             o.Append("\r\n"); _col = 0; _sp = 0;
         }
-        if (_sp > 0) NoteLine(new string(' ', Math.Min(_sp, 7)));
         for (; _sp > 0; _sp--) { o.Append(' '); _col++; }
-        if (_word.Length > 0)
-        {
-            string w = _word.ToString();
-            o.Append(w);
-            NoteLine(w);
-        }
+        if (w.Length > 0) o.Append(w);
         _col += _wvis;
         if (_col >= _screen) _col %= _screen;               // the terminal wrapped it for us
         _word.Clear(); _wvis = 0;
