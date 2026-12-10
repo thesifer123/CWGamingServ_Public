@@ -93,9 +93,12 @@ public sealed class TelnetServerHost : IBbsHost
     {
         try
         {
-            string message = decision == BbsIpAccessControl.ConnectionDecision.Banned
-                ? "Your address has been blocked by the sysop."
-                : "Too many simultaneous connections from your address.";
+            string message = decision switch
+            {
+                BbsIpAccessControl.ConnectionDecision.Banned => "Your address has been blocked by the sysop.",
+                BbsIpAccessControl.ConnectionDecision.CoolingOff => "Too many failed logins from your address. Please wait a few minutes and try again.",
+                _ => "Too many simultaneous connections from your address.",
+            };
             await client.SendLineAsync(message);
         }
         catch
@@ -132,7 +135,9 @@ public sealed class TelnetServerHost : IBbsHost
             IRealmLauncher launcher = _role == ServerRole.Front && _realmRegistry != null
                 ? new FrontRealmLauncher(_realmRegistry, _proxySecret, _quietTestLogging, _bbsUserRepository, _commandDispatcher, _door, DisconnectOtherConnectionsForAccountInRealm)
                 : new InstalledAppRealmLauncher(_installedApp, DisconnectOtherConnectionsForAccountInRealm);
-            var session = new BbsDoorSession(client, _door, _commandDispatcher, _bbsUserRepository, launcher, _markNewAccountsAsTestAccounts, DisconnectOtherConnectionsForAccount);
+            // Failed logins feed the per-IP cool-off, keyed on the same raw socket IP the accept gate checks.
+            var session = new BbsDoorSession(client, _door, _commandDispatcher, _bbsUserRepository, launcher, _markNewAccountsAsTestAccounts, DisconnectOtherConnectionsForAccount,
+                noteFailedLogin: () => _ipAccessControl.FailedLogins.NoteFailure(remoteIp));
             await session.RunAsync(_cts.Token);
         }
         catch (Exception ex)

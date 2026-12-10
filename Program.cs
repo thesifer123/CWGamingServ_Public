@@ -35,6 +35,7 @@ internal static class Program
 
         var role = RealmProxyProtocol.ResolveRole();
         Console.WriteLine($"Server role: {role}");
+        Console.WriteLine($"Login guard: {LoginSettings.Describe()}, {ipAccessControl.MaxConnectionsPerIp} connections per IP");
         var bbsApiServerRef = bbsApiServer;
         int shutdownStarted = 0;
 
