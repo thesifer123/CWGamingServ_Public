@@ -19,6 +19,12 @@ public interface IBbsUserRepository
     /// </summary>
     bool SetDisplayName(string userName, string displayName);
     bool SetSysopStatus(string userName, bool isSysop);
+
+    /// <summary>
+    /// Sets the account's extra keys (space-separated, see <see cref="BbsAccountKeys"/>). Returns true if the user
+    /// was updated. The default returns false, so a store without keys still builds.
+    /// </summary>
+    bool SetKeys(string userName, string keys) => false;
     string GetSettingText(string key, string defaultValue);
     void SetSettingText(string key, string value);
 

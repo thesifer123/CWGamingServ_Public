@@ -48,6 +48,12 @@ public sealed class HttpBbsUserRepository : IBbsUserRepository, IDisposable
         return SendPost<bool>($"{BbsApiContract.UsersRoute}/set-sysop", new BbsSetSysopRequest(userName, isSysop));
     }
 
+    public bool SetKeys(string userName, string keys)
+    {
+        userName = BbsText.NormalizeNamePart(userName);
+        return SendPost<bool>($"{BbsApiContract.UsersRoute}/set-keys", new BbsSetKeysRequest(userName, keys ?? ""));
+    }
+
     public string GetSettingText(string key, string defaultValue)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(key);
@@ -130,6 +136,7 @@ public sealed class HttpBbsUserRepository : IBbsUserRepository, IDisposable
             IsSysop = account.IsSysop,
             IsTestAccount = account.IsTestAccount,
             LastIpAddress = account.LastIpAddress,
+            Keys = account.Keys ?? "",
         };
     }
 

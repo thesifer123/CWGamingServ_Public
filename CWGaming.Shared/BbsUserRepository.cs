@@ -50,6 +50,17 @@ public sealed class BbsUserRepository : IBbsUserRepository
         return command.ExecuteNonQuery() > 0;
     }
 
+    public bool SetKeys(string userName, string keys)
+    {
+        userName = BbsText.NormalizeNamePart(userName);
+        using var connection = OpenConnection();
+        using var command = connection.CreateCommand();
+        command.CommandText = @"UPDATE bbs.Users SET Keys = @keys, UpdatedAt = CURRENT_TIMESTAMP::TEXT WHERE UserName = @name::citext";
+        command.Parameters.AddWithValue("@name", userName);
+        command.Parameters.AddWithValue("@keys", keys ?? "");
+        return command.ExecuteNonQuery() > 0;
+    }
+
     public string GetSettingText(string key, string defaultValue)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(key);
@@ -128,6 +139,10 @@ public sealed class BbsUserRepository : IBbsUserRepository
             ALTER TABLE bbs.Users
             ADD COLUMN IF NOT EXISTS LastIpAddress TEXT NOT NULL DEFAULT '';
 
+            -- The account's extra keys (NOMUD gidiot ...), written only by SetKeys.
+            ALTER TABLE bbs.Users
+            ADD COLUMN IF NOT EXISTS Keys TEXT NOT NULL DEFAULT '';
+
             -- Retire the legacy BBS-side account→character link. The link now lives authoritatively on the
             -- door's own player row (Players.BbsUserId, in the game database); the door's bootstrap backfill
             -- has already mirrored every LinkedPlayerName onto it. This drop targets the ACTIVE bbs.Users in
@@ -167,7 +182,7 @@ public sealed class BbsUserRepository : IBbsUserRepository
         using var connection = OpenConnection();
         using var command = connection.CreateCommand();
         command.CommandText = @"
-            SELECT UserName, DisplayName, PasswordHash, IsSysop, IsTestAccount, LastIpAddress
+            SELECT UserName, DisplayName, PasswordHash, IsSysop, IsTestAccount, LastIpAddress, Keys
             FROM bbs.Users
             WHERE UserName = @name::citext";
         command.Parameters.AddWithValue("@name", userName);
@@ -230,7 +245,7 @@ public sealed class BbsUserRepository : IBbsUserRepository
         using var connection = OpenConnection();
         using var command = connection.CreateCommand();
         command.CommandText = @"
-            SELECT UserName, DisplayName, PasswordHash, IsSysop, IsTestAccount, LastIpAddress
+            SELECT UserName, DisplayName, PasswordHash, IsSysop, IsTestAccount, LastIpAddress, Keys
             FROM bbs.Users
             ORDER BY UserName";
 
@@ -318,6 +333,7 @@ public sealed class BbsUserRepository : IBbsUserRepository
             IsSysop = reader.GetInt32(reader.GetOrdinal("IsSysop")) != 0,
             IsTestAccount = reader.GetInt32(reader.GetOrdinal("IsTestAccount")) != 0,
             LastIpAddress = reader.GetString(reader.GetOrdinal("LastIpAddress")),
+            Keys = reader.GetString(reader.GetOrdinal("Keys")),
         };
     }
 }
