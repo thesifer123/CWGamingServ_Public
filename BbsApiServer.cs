@@ -269,6 +269,14 @@ public sealed class BbsApiServer : IDisposable
                     return;
                 }
 
+            case "set-keys":
+                {
+                    var request = await ReadJsonAsync<BbsSetKeysRequest>(context.Request, cancellationToken);
+                    bool updated = _bbsUserRepository.SetKeys(request.UserName, request.Keys);
+                    await WriteJsonAsync(context.Response, updated, HttpStatusCode.OK, cancellationToken);
+                    return;
+                }
+
             case "sync-from-players":
                 {
                     var request = await ReadJsonAsync<BbsSyncUsersRequest>(context.Request, cancellationToken);

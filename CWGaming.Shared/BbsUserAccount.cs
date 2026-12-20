@@ -52,4 +52,51 @@ public sealed class BbsUserAccount
 
     public bool IsTestAccount { get; set; }
     public string LastIpAddress { get; set; } = "";
+
+    /// <summary>
+    /// The account's extra keys, space-separated (Worldgroup-style keys such as NOMUD; a door decides what each
+    /// one means). Written only through <see cref="IBbsUserRepository.SetKeys"/>, so a SaveUser never clears them.
+    /// </summary>
+    public string Keys { get; set; } = "";
+
+    /// <summary>Whether the account holds <paramref name="key"/> (keys are case-insensitive).</summary>
+    public bool HasKey(string key) => BbsAccountKeys.Has(Keys, key);
+}
+
+/// <summary>Space-separated account key lists ("NOMUD gidiot"), shared by the board and its doors.</summary>
+public static class BbsAccountKeys
+{
+    /// <summary>Whether <paramref name="keys"/> holds <paramref name="key"/>: whole keys only, any case.</summary>
+    public static bool Has(string? keys, string key)
+        => !string.IsNullOrWhiteSpace(keys)
+           && keys.Split(' ', StringSplitOptions.RemoveEmptyEntries).Any(k => k.Equals(key, StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>
+    /// Normalizes a typed list: tokens of 1-15 letters or digits, de-duplicated (case-insensitive), in the order
+    /// given; "none" or blank clears. Returns false with the bad token when one does not parse.
+    /// </summary>
+    public static bool TryNormalize(string? typed, out string keys, out string bad)
+    {
+        keys = "";
+        bad = "";
+        var tokens = (typed ?? "").Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        if (tokens.Length == 0 || (tokens.Length == 1 && tokens[0].Equals("none", StringComparison.OrdinalIgnoreCase)))
+            return true;
+
+        var kept = new List<string>();
+        foreach (var token in tokens)
+        {
+            if (token.Length > 15 || !token.All(char.IsAsciiLetterOrDigit))
+            {
+                bad = token;
+                return false;
+            }
+
+            if (!kept.Any(k => k.Equals(token, StringComparison.OrdinalIgnoreCase)))
+                kept.Add(token);
+        }
+
+        keys = string.Join(' ', kept);
+        return true;
+    }
 }
